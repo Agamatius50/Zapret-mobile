@@ -1,0 +1,41 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="local.zm.plus" android:versionCode="4" android:versionName="0.2.1">
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35"/>
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SYSTEM_EXEMPTED"/>
+    <queries>
+        <package android:name="com.google.android.youtube"/>
+        <package android:name="com.discord"/>
+        <package android:name="com.instagram.android"/>
+        <package android:name="com.whatsapp"/>
+        <package android:name="com.whatsapp.w4b"/>
+        <package android:name="com.instagram.lite"/>
+        <package android:name="org.telegram.messenger"/>
+        <package android:name="org.telegram.messenger.web"/>
+        <package android:name="org.thunderdog.challegram"/>
+        <package android:name="com.facebook.katana"/>
+        <package android:name="com.facebook.lite"/>
+        <package android:name="com.facebook.orca"/>
+        <package android:name="com.instagram.barcelona"/>
+        <package android:name="com.twitter.android"/>
+        <package android:name="org.thoughtcrime.securesms"/>
+        <package android:name="com.viber.voip"/>
+        <package android:name="com.snapchat.android"/>
+        <package android:name="com.linkedin.android"/>
+        <package android:name="com.google.android.apps.youtube.music"/>
+        <package android:name="com.android.chrome"/>
+        <package android:name="org.mozilla.firefox"/>
+    </queries>
+    <application android:allowBackup="false" android:extractNativeLibs="true" android:usesCleartextTraffic="false" android:icon="@mipmap/launcher" android:roundIcon="@mipmap/launcher" android:label="Zapret Mobile+" android:theme="@style/Theme">
+        <activity android:name=".Main" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+        <service android:name=".Tunnel" android:permission="android.permission.BIND_VPN_SERVICE" android:exported="false" android:foregroundServiceType="systemExempted">
+            <intent-filter><action android:name="android.net.VpnService"/></intent-filter>
+            <meta-data android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON" android:value="false"/>
+        </service>
+    </application>
+</manifest>

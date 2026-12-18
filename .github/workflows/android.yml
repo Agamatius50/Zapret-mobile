@@ -1,0 +1,119 @@
+name: Android
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: python3 -m unittest discover -s tests -v
+      - run: bash tests/profiles.sh
+      - run: bash tests/host.sh
+
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install Android SDK and NDK
+        run: |
+          echo "$ANDROID_HOME/build-tools/36.0.0" >> "$GITHUB_PATH"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;36.0.0" "ndk;28.2.13676358"
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+      - name: Build universal APK with a disposable test signature
+        run: |
+          export KS="$RUNNER_TEMP/test.p12" KSPASS="$(openssl rand -hex 24)"
+          keytool -genkeypair -alias test -keyalg RSA -keysize 2048 -validity 2 -dname CN=Test -keystore "$KS" -storetype PKCS12 -storepass:env KSPASS
+          bash build.sh
+          python3 tests/check_apk.py
+      - name: Check app startup, JNI and local authentication on Android
+        run: bash tests/emulator.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          name: unsigned-${{ github.run_id }}
+          path: build/aligned.apk
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  release:
+    needs: [tests, android]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Compare manifest with the latest release tag
+        id: check
+        run: python3 scripts/version.py --release >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.check.outputs.publish == 'true'
+        with:
+          name: unsigned-${{ github.run_id }}
+          path: build
+      - name: Prepare signing tools
+        if: steps.check.outputs.publish == 'true'
+        run: |
+          echo "$ANDROID_HOME/build-tools/36.0.0" >> "$GITHUB_PATH"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0"
+      - name: Sign the tested build and verify signer
+        if: steps.check.outputs.publish == 'true'
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KSPASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          umask 077
+          export KS="$RUNNER_TEMP/release.p12"
+          trap 'rm -f "$KS"' EXIT
+          printf '%s' "$KEYSTORE" | base64 --decode > "$KS"
+          unset KEYSTORE
+          bash scripts/sign.sh
+          apksigner verify --print-certs release/*.apk | grep -Fi 'certificate SHA-256 digest: 0edaed5e787442dac79322a0dc320f8d1259546b85e314bc4ed9cac46f707016'
+          (cd release && sha256sum -c *.sha256)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.check.outputs.publish == 'true'
+        with:
+          name: release-${{ steps.check.outputs.version }}
+          path: release/
+          if-no-files-found: error
+          overwrite: true
+      - name: Publish APK and checksum
+        if: steps.check.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          gh release create "v$VERSION" release/*.apk release/*.sha256 \
+            --target "$GITHUB_SHA" --title "Zapret Mobile+ $VERSION" \
+            --notes "Android 10+. Скачайте универсальный APK ниже. Поддерживаются arm64-v8a, armeabi-v7a и x86_64. Если установлена версия 0.2.0 с другой подписью, сначала удалите её. Настройки при этом сбросятся."

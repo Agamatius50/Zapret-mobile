@@ -1,0 +1,7 @@
+package local.zm.plus;
+public final class PrintArgs {
+    public static void main(String[] args){
+        for (String arg:Profiles.command("tpws",Integer.parseInt(args[0]),Integer.parseInt(args[1])))
+            System.out.println(arg);
+    }
+}
