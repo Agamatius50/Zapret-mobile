@@ -5,16 +5,32 @@ export PATH="$ANDROID_HOME/build-tools/36.0.0:$ANDROID_HOME/platform-tools:$PATH
 jar="$ANDROID_HOME/platforms/android-35/android.jar"
 image="system-images;android-30;default;x86_64"
 sdkmanager "platform-tools" "emulator" "$image"
-echo no | avdmanager create avd --name mobile --package "$image" --force
-sudo chmod 666 /dev/kvm
-"$ANDROID_HOME/emulator/emulator" -avd mobile -no-window -no-snapshot -no-audio -no-boot-anim \
-    -gpu swiftshader_indirect -cores 2 >build/emulator.log 2>&1 &
+RUNNER_TEMP=${RUNNER_TEMP:-"$PWD/build"}
+export ANDROID_USER_HOME="$RUNNER_TEMP/android-user"
+export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+mkdir -p "$ANDROID_AVD_HOME"
+avdmanager create avd --name mobile --package "$image" --device pixel_2 --force </dev/null
+if [[ ! -f "$ANDROID_AVD_HOME/mobile.ini" ]]; then
+    ini=$(find "$RUNNER_TEMP" "$HOME" -name mobile.ini -print -quit)
+    test -n "$ini" || { avdmanager list avd; exit 1; }
+    export ANDROID_AVD_HOME="${ini%/*}"
+fi
+emulator="$ANDROID_HOME/emulator/emulator"
+"$emulator" -list-avds | grep -Fx mobile
+sudo chown "$(id -un)" /dev/kvm
+"$emulator" -avd mobile -no-window -no-snapshot -no-audio -no-boot-anim \
+    -gpu swiftshader -cores 2 >build/emulator.log 2>&1 &
 emulator_pid=$!
 trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
-if ! timeout 240 bash -c 'adb wait-for-device; until adb shell getprop sys.boot_completed | grep -q 1; do sleep 2; done'; then
-    tail -100 build/emulator.log
-    exit 1
-fi
+deadline=$((SECONDS + 240))
+until timeout 6 adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; do
+    if ! kill -0 "$emulator_pid" 2>/dev/null || (( SECONDS >= deadline )); then
+        tail -100 build/emulator.log
+        exit 1
+    fi
+    sleep 2
+done
 adb shell input keyevent 82
 adb install "release/Zapret-Plus-$(python3 scripts/version.py).apk"
 adb shell am start -W -n local.zm.plus/.Main
