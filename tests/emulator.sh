@@ -48,4 +48,4 @@ adb push build/smoke.jar build/lib/x86_64/libhev-socks5-tunnel.so assets/*.txt /
 adb push build/lib/x86_64/libtpws.so /data/local/tmp/testtpws
 adb shell chmod 755 /data/local/tmp/testtpws
 timeout 75 adb shell 'cd /data/local/tmp && CLASSPATH=/data/local/tmp/smoke.jar app_process -Djava.library.path=/data/local/tmp /system/bin local.zm.plus.Smoke'
-timeout 150 python3 tests/android_tpws.py --auth-only
+timeout 150 python3 tests/android_tpws.py
