@@ -1,6 +1,12 @@
 package local.zm.plus;
 import android.content.*;
 import android.content.pm.PackageManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.telephony.SubscriptionManager;
+import android.telephony.TelephonyManager;
+import java.io.*;
 
 final class Settings {
     static final String[][] APPS={
@@ -47,6 +53,61 @@ final class Settings {
     static final String[] HELP={"Разделяет первое сообщение по имени сайта.","Делит приветствие TLS на две записи. Попробуйте, если видео не запускается.","Делит сообщение после первого байта. Попробуйте, если другие режимы мешают загрузке."};
     static final String[] LISTS={"list-general.txt","list-google.txt","list-exclude.txt","ipset-exclude.txt","list-discord.txt","list-mobile.txt"};
     static SharedPreferences prefs(Context c){ return c.getSharedPreferences("prefs",0); }
+    static File prepareLists(Context c) throws IOException {
+        for(String name:LISTS){
+            try(InputStream in=c.getAssets().open(name); FileOutputStream out=c.openFileOutput(name,Context.MODE_PRIVATE)){
+                byte[] buf=new byte[4096]; int n;
+                while((n=in.read(buf))>0)out.write(buf,0,n);
+            }
+        }
+        return c.getFilesDir();
+    }
+
+    static final class Link {
+        final Network network;
+        final String id,label;
+        Link(Network net,String id,String label){this.network=net;this.id=id;this.label=label;}
+        boolean same(Link other){
+            return other!=null && network.equals(other.network) && id.equals(other.id);
+        }
+        SharedPreferences store(Context c){return c.getSharedPreferences("tune_"+id,0);}
+    }
+
+    static Link link(Context c){
+        ConnectivityManager cm=c.getSystemService(ConnectivityManager.class);
+        Network n=cm.getActiveNetwork();
+        if(n==null)return null;
+        NetworkCapabilities caps=cm.getNetworkCapabilities(n);
+        if(caps==null || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
+                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET))return null;
+        boolean mobile=caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR);
+        if(mobile){
+            try{
+                TelephonyManager tm=c.getSystemService(TelephonyManager.class);
+                int data=SubscriptionManager.getDefaultDataSubscriptionId();
+                if(tm!=null && SubscriptionManager.isValidSubscriptionId(data))
+                    tm=tm.createForSubscriptionId(data);
+                String code=tm==null ? "" : tm.getNetworkOperator();
+                if(code!=null && code.matches("[0-9]{5,6}"))
+                    return new Link(n,"cell_"+code,"Оператор "+code);
+            }catch(SecurityException|UnsupportedOperationException ignored){}
+        }
+        // No SSID, location or SIM identifiers. A Wi-Fi result belongs only
+        // to this connection, not every access point with the same name.
+        int boot=android.provider.Settings.Global.getInt(c.getContentResolver(),
+                android.provider.Settings.Global.BOOT_COUNT,0);
+        return new Link(n,"net_"+boot+"_"+n.getNetworkHandle(),
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)?"Wi-Fi":mobile?"Мобильная сеть":"Текущая сеть");
+    }
+
+    static SharedPreferences profile(Context c){
+        Link link=link(c);
+        if(link!=null){
+            SharedPreferences saved=link.store(c);
+            if(saved.getBoolean("active",false))return saved;
+        }
+        return prefs(c);
+    }
     static int choice(SharedPreferences prefs, String key, String[] choices, int fallback){
         Object value=prefs.getAll().get(key);
         if(!(value instanceof Integer))return fallback;

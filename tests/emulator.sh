@@ -36,6 +36,23 @@ adb install "release/Zapret-Plus-$(python3 scripts/version.py).apk"
 adb shell am start -W -n local.zm.plus/.Main
 sleep 3
 adb shell pidof local.zm.plus || { adb logcat -d -b crash; exit 1; }
+python3 - <<'PY'
+import re, subprocess as sp, xml.etree.ElementTree as ET
+def find(text):
+    for _ in range(3):
+        sp.run(["adb","shell","uiautomator","dump","/data/local/tmp/screen.xml"],check=True,timeout=15)
+        screen=ET.fromstring(sp.check_output(["adb","exec-out","cat","/data/local/tmp/screen.xml"]))
+        for node in screen.iter("node"):
+            if node.get("text")==text:
+                return node
+    raise AssertionError(text)
+button=find("Подобрать стратегии")
+x,y,right,bottom=map(int,re.findall(r"\d+",button.get("bounds")))
+sp.run(["adb","shell","input","tap",str((x+right)//2),str((y+bottom)//2)],check=True)
+find("Автоподбор для текущей сети")
+sp.run(["adb","shell","input","keyevent","BACK"],check=True)
+print("Strategy selection confirmation opened and dismissed")
+PY
 
 # Test the JNI entry points with a socket pair without requesting a system VPN.
 mkdir -p build/smoke
@@ -43,6 +60,7 @@ javac -source 8 -target 8 -Xlint:-options -bootclasspath "$ANDROID_HOME/build-to
     -cp build/classes -d build/smoke tests/Smoke.java
 d8 --min-api 29 --lib "$jar" --output build/smoke.jar \
     build/smoke/local/zm/plus/Smoke.class build/classes/local/zm/plus/Profiles.class \
+    build/classes/local/zm/plus/LocalProxy*.class \
     build/classes/hev/htproxy/TProxyService.class
 adb push build/smoke.jar build/lib/x86_64/libhev-socks5-tunnel.so assets/*.txt /data/local/tmp/
 adb push build/lib/x86_64/libtpws.so /data/local/tmp/testtpws

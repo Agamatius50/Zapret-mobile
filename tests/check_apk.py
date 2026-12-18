@@ -12,7 +12,7 @@ sp.run(['apksigner','verify','--verbose',str(apk)],check=True)
 sp.run(['zipalign','-c','-P','16','4',str(apk)],check=True)
 perm=sp.check_output(['aapt','dump','permissions',str(apk)]).decode()
 assert set(s.split("'")[1] for s in perm.splitlines() if s.startswith('uses-permission:'))=={
- 'android.permission.INTERNET','android.permission.FOREGROUND_SERVICE','android.permission.FOREGROUND_SERVICE_SYSTEM_EXEMPTED'}
+ 'android.permission.INTERNET','android.permission.ACCESS_NETWORK_STATE','android.permission.FOREGROUND_SERVICE','android.permission.FOREGROUND_SERVICE_SYSTEM_EXEMPTED'}
 with zipfile.ZipFile(apk) as z:
     assert not z.testzip()
     assert not any(n.lower().endswith(('.exe','.bat','.sys','.dll','.ps1','.p12','.jks','.key','.keystore','.pem')) for n in z.namelist())
@@ -45,6 +45,7 @@ with zipfile.ZipFile(apk) as z:
     dex=z.read('classes.dex')
     for name in packages:
         assert name.encode() in dex
-    assert b'Llocal/zm/plus/Main;' in dex and b'Llocal/zm/plus/Tunnel;' in dex
+    for cls in ('Main','Tunnel','LocalProxy','AutoTune','NetworkProbe','StrategySearch'):
+        assert f'Llocal/zm/plus/{cls};'.encode() in dex, cls
     assert 'res/drawable-nodpi-v4/mark.png' in z.namelist() or any(x.endswith('/mark.png') for x in z.namelist())
 print('All 21 apps are present in both the APK manifest and DEX. Launcher image OK.')

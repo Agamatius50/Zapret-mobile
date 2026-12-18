@@ -4,9 +4,6 @@ import android.content.*;
 import android.net.VpnService;
 import android.os.*;
 import java.io.*;
-import java.nio.charset.StandardCharsets;
-import java.util.*;
-import java.util.concurrent.*;
 import static hev.htproxy.TProxyService.*;
 
 public final class Tunnel extends VpnService {
@@ -50,22 +47,16 @@ public final class Tunnel extends VpnService {
     @Override public void onRevoke(){ui.post(this::finishTunnel);}
     @Override public void onDestroy(){ending=true;if(worker!=null)worker.interrupt();super.onDestroy();}
     private void runTunnel(){
-        java.lang.Process proxy=null;
+        LocalProxy proxy=null;
         ParcelFileDescriptor tun=null;
         boolean started=false;
         String issue="Не удалось открыть встроенные списки.";
         try {
-            SharedPreferences p=Settings.prefs(this);
-            int mode=Settings.choice(p,"mode",Settings.MODES,Settings.DEFAULT_MODE);
-            int discord=Settings.choice(p,"discord",Settings.DISCORD,0);
-            int video=Settings.choice(p,"video",Settings.VIDEO,0);
-            File dir=getFilesDir();
-            for(String name:Settings.LISTS){
-                try(InputStream in=getAssets().open(name); FileOutputStream out=openFileOutput(name,MODE_PRIVATE)){
-                    byte[] buf=new byte[4096]; int n;
-                    while((n=in.read(buf))>0)out.write(buf,0,n);
-                }
-            }
+            SharedPreferences p=Settings.prefs(this), profile=Settings.profile(this);
+            int mode=Settings.choice(profile,"mode",Settings.MODES,Settings.DEFAULT_MODE);
+            int discord=Settings.choice(profile,"discord",Settings.DISCORD,0);
+            int video=Settings.choice(profile,"video",Settings.VIDEO,0);
+            File dir=Settings.prepareLists(this);
             Builder b=new Builder().setSession("Zapret Mobile+").setMtu(1500)
                 .addAddress("10.77.0.1",32).addAddress("fd61:67:7a::1",128)
                 .addRoute("0.0.0.0",0).addRoute("::",0).setMetered(false)
@@ -86,27 +77,15 @@ public final class Tunnel extends VpnService {
             if(count==0){issue="Выберите хотя бы одно установленное приложение.";throw new IOException();}
             issue="Не удалось запустить tpws. Проверьте установку APK.";
             String path=getApplicationInfo().nativeLibraryDir+"/libtpws.so";
-            String key=UUID.randomUUID().toString().replace("-","");
-            proxy=new ProcessBuilder(Profiles.command(path,mode,discord,video)).directory(dir).redirectErrorStream(true).start();
-            final java.lang.Process child=proxy;
-            ArrayBlockingQueue<Integer> ready=new ArrayBlockingQueue<>(1);
-            Thread drain=new Thread(()->{
-                try(BufferedReader r=new BufferedReader(new InputStreamReader(child.getInputStream()))){
-                    String line;
-                    while((line=r.readLine())!=null){
-                        if(line.startsWith("ZM_READY "))ready.offer(Integer.parseInt(line.substring(9)));
-                        else if(line.startsWith("ZM_SPLIT "))splitHellos++;
-                        else if(line.equals("ZM_SERVER_HELLO"))serverHellos++;
-                    }
-                }catch(Exception ignored){}finally{ready.offer(-1);}
-            },"tpws-output");
-            drain.setDaemon(true);drain.start();
-            try(OutputStream pipe=proxy.getOutputStream()){pipe.write(key.getBytes(StandardCharsets.US_ASCII));}
-            Integer port=ready.poll(12,TimeUnit.SECONDS);
-            if(port==null||port<1||!proxy.isAlive())throw new IOException();
+            proxy=new LocalProxy(path,dir,mode,discord,video,line->{
+                if(line.startsWith("ZM_SPLIT "))splitHellos++;
+                else if(line.equals("ZM_SERVER_HELLO"))serverHellos++;
+            });
+            int port=proxy.port;
+            String key=proxy.key;
             issue="Не удалось создать туннель. Проверьте разрешение VPN и настройки других VPN.";
             String conf="tunnel:\n  mtu: 1500\nsocks5:\n  address: 127.0.0.1\n  port: "+port+
-                "\n  username: z\n  password: '"+key+"'\n  udp: udp\n  prefer-tcp: "+(p.getBoolean("tcp",Settings.DEFAULT_TCP)?1:0)+
+                "\n  username: z\n  password: '"+key+"'\n  udp: udp\n  prefer-tcp: "+(profile.getBoolean("tcp",Settings.DEFAULT_TCP)?1:0)+
                 "\n  udp-profiles: "+udpProfiles+
                 "\nmisc:\n  max-session-count: 380\n  log-level: error\n  log-file: null\n  task-stack-size: 86016\n  tcp-read-write-timeout: 600000\n";
             if(ending || prepare(this)!=null)throw new IOException();
@@ -132,7 +111,7 @@ public final class Tunnel extends VpnService {
             state=3;
             if(started)TProxyStopService();
             if(tun!=null)try{tun.close();}catch(IOException ignored){}
-            if(proxy!=null)proxy.destroyForcibly();
+            if(proxy!=null)proxy.close();
             ui.post(()->{worker=null;stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();state=0;});
         }
     }

@@ -12,7 +12,14 @@ import java.util.*;
 
 public final class Main extends Activity {
     static final int INK=0xff162647, MUTED=0xff526482, BLUE=0xff3255d9, MINT=0xff9af1d1, WHITE=0xffffffff;
-    SharedPreferences p;
+    SharedPreferences p,profile;
+    Settings.Link link;
+    TextView tune,testing,results;
+    boolean wasTesting,loading;
+    int tuneRevision=-1;
+    String lastProgress="";
+    long nextLinkCheck;
+    long lastTime,lastBytes,rate;
     LinearLayout root,card,apps;
     TextView title,details,action,mode,summary,help,discord,discordHelp,video,videoHelp,more;
     Switch tcp,dns,udpProfiles;
@@ -45,6 +52,7 @@ public final class Main extends Activity {
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
         p=Settings.prefs(this);
+        profile=Settings.profile(this);
         ScrollView scroll=new ScrollView(this);
         scroll.setOnApplyWindowInsetsListener((v,in)->{
             if(Build.VERSION.SDK_INT>=35){
@@ -65,6 +73,12 @@ public final class Main extends Activity {
         details=text("",14,0xffcbd6ef,false);details.setMinLines(2);add(card,details,7);
         action=text("",17,INK,true);button(action,MINT,15);add(card,action,16);
         action.setOnClickListener(v->toggle());
+        LinearLayout lab=box(false,16);lab.setBackground(bg(WHITE,18));add(root,lab,12);
+        tune=text("Подобрать стратегии",16,WHITE,true);button(tune,BLUE,14);add(lab,tune,0);
+        tune.setOnClickListener(v->startTune());
+        testing=text("",14,MUTED,false);add(lab,testing,9);
+        results=text("Результаты проверки",14,BLUE,true);button(results,0x00000000,12);
+        results.setOnClickListener(v->showResults());add(lab,results,0);
         LinearLayout h=box(true,0);weight(h,text("Приложения",18,INK,true));
         summary=text("",13,MUTED,false);h.addView(summary);add(root,h,22);
         apps=box(false,0);apps.setBackground(bg(WHITE,18));add(root,apps,10);
@@ -103,8 +117,8 @@ public final class Main extends Activity {
     TextView picker(String label,String key,String[] choices,int initial){
         TextView t=text("",17,BLUE,true);t.setGravity(Gravity.CENTER_VERTICAL);t.setMinHeight(dp(48));
         t.setFocusable(true);
-        t.setOnClickListener(v->new AlertDialog.Builder(this).setTitle(label).setSingleChoiceItems(choices,Settings.choice(p,key,choices,initial),(d,i)->{
-            if(Tunnel.state==0&&!pending)p.edit().putInt(key,i).apply();
+        t.setOnClickListener(v->new AlertDialog.Builder(this).setTitle(label).setSingleChoiceItems(choices,Settings.choice(profile,key,choices,initial),(d,i)->{
+            if(Tunnel.state==0&&!pending&&AutoTune.active==null)profile.edit().putInt(key,i).apply();
             d.dismiss();renderMode();
         }).setNegativeButton("Отмена",null).show());
         return t;
@@ -119,17 +133,20 @@ public final class Main extends Activity {
     }
     Switch option(String label,String key,boolean initial){
         Switch sw=toggleView();sw.setText(label);sw.setTextSize(16);sw.setTextColor(INK);
-        sw.setSwitchPadding(dp(8));sw.setChecked(p.getBoolean(key,initial));
-        sw.setOnCheckedChangeListener((v,c)->{p.edit().putBoolean(key,c).apply();refresh();});return sw;
+        sw.setSwitchPadding(dp(8));sw.setChecked(("tcp".equals(key)?profile:p).getBoolean(key,initial));
+        sw.setOnCheckedChangeListener((v,c)->{
+            if(loading)return;
+            ("tcp".equals(key)?profile:p).edit().putBoolean(key,c).apply();refresh();
+        });return sw;
     }
     void renderMode(){
-        int i=Settings.choice(p,"mode",Settings.MODES,Settings.DEFAULT_MODE);
+        int i=Settings.choice(profile,"mode",Settings.MODES,Settings.DEFAULT_MODE);
         mode.setText(Settings.MODES[i]+"  ▾");help.setText(Settings.HELP[i]);
         mode.setContentDescription("Общий режим. "+Settings.MODES[i]);
-        int d=Settings.choice(p,"discord",Settings.DISCORD,0);
+        int d=Settings.choice(profile,"discord",Settings.DISCORD,0);
         discord.setText(Settings.DISCORD[d]+"  ▾");discordHelp.setText(Settings.DISCORD_HELP[d]);
         discord.setContentDescription("Discord. "+Settings.DISCORD[d]);
-        int v=Settings.choice(p,"video",Settings.VIDEO,0);
+        int v=Settings.choice(profile,"video",Settings.VIDEO,0);
         video.setText(Settings.VIDEO[v]+"  ▾");videoHelp.setText(Settings.VIDEO_HELP[v]);
         video.setContentDescription("Видео YouTube. "+Settings.VIDEO[v]);
     }
@@ -157,6 +174,26 @@ public final class Main extends Activity {
     }
     void refresh(){
         int s=Tunnel.state;last=s;
+        AutoTune run=AutoTune.active;
+        wasTesting=run!=null;
+        tuneRevision=AutoTune.revision;
+        if(s==0 && !wasTesting){
+            link=Settings.link(this);
+            profile=Settings.profile(this);
+            loading=true;
+            tcp.setChecked(profile.getBoolean("tcp",Settings.DEFAULT_TCP));
+            loading=false;
+            renderMode();
+        }
+        tune.setEnabled(!pending && s==0);
+        tune.setAlpha(tune.isEnabled()?1f:0.55f);
+        tune.setText(wasTesting?"Отменить проверку":"Подобрать стратегии");
+        String saved=link==null ? "" : link.store(this).getString("summary","");
+        results.setVisibility(!wasTesting && !saved.isEmpty() ? View.VISIBLE : View.GONE);
+        lastProgress=wasTesting?run.progress:"";
+        testing.setText(wasTesting?lastProgress:s!=0?"Для подбора отключите VPN.":
+            !AutoTune.notice.isEmpty()?AutoTune.notice:!saved.isEmpty()?saved:
+            (link==null?"Проверьте интернет или отключите другой VPN.":link.label+" · Проверка Discord и скорости YouTube"));
         boolean scoped=true,hasDiscord=false;
         selected=0;
         for(int i=0;i<Settings.APPS.length;i++) if(Settings.enabled(this,i)){
@@ -165,7 +202,7 @@ public final class Main extends Activity {
             hasDiscord |= "com.discord".equals(Settings.APPS[i][0]);
         }
         summary.setText("Выбрано  "+selected);
-        boolean editable=s==0&&!pending;
+        boolean editable=s==0&&!pending&&!wasTesting;
         tcp.setEnabled(editable);dns.setEnabled(editable);
         udpProfiles.setEnabled(editable && scoped && selected>0);
         String scope="Только для YouTube, YouTube Music и Discord. Снимите отметки с остальных приложений.";
@@ -185,28 +222,73 @@ public final class Main extends Activity {
         }
         title.setText(new String[]{"Выключен","Запуск…","Включён","Отключение…"}[s]);
         action.setText(s==0?"Включить":s==2?"Отключить":"Подождите…");
-        action.setEnabled(!pending&&(s==2||s==0&&selected>0)); action.setAlpha(action.isEnabled()?1f:0.55f);
+        action.setEnabled(!pending&&!wasTesting&&(s==2||s==0&&selected>0)); action.setAlpha(action.isEnabled()?1f:0.55f);
         if(s==0)details.setText(!Tunnel.error.isEmpty()?Tunnel.error:selected==0?"Выберите приложение из списка ниже.":"Только для отмеченных приложений. Внешний VPN-сервер не используется.");
         else if(s==2)stats();else details.setText("Настройки доступны после отключения.");
     }
     String size(long n){return android.text.format.Formatter.formatShortFileSize(this,n);}
     void stats(){
+        long now=SystemClock.elapsedRealtime(),down=Tunnel.down;
+        if(lastTime==0 || down<lastBytes || now-lastTime>5000){
+            lastTime=now;lastBytes=down;rate=0;
+        }else if(now-lastTime>=1500){
+            rate=(down-lastBytes)*1000/(now-lastTime);
+            lastTime=now;lastBytes=down;
+        }
         details.setText("↓  "+size(Tunnel.down)+"     ↑  "+size(Tunnel.up)+
+            "\nСейчас  ↓  "+size(rate)+"/с"+
             "\nРазделено ClientHello  "+Tunnel.splitHellos+"   ·   ServerHello  "+Tunnel.serverHellos);
     }
-    final Runnable tick=new Runnable(){public void run(){if(last!=Tunnel.state)refresh();else if(last==2)stats();ui.postDelayed(this,650);}};
+    void startTune(){
+        AutoTune run=AutoTune.active;
+        if(run!=null){run.cancel();refresh();return;}
+        if(Tunnel.state!=0 || pending)return;
+        new AlertDialog.Builder(this).setTitle("Автоподбор для текущей сети").setMessage(
+            "Приложение проверит 14 вариантов через локальный прокси. Запросы к Discord и YouTube идут без входа в аккаунт, через системный DNS. Обычно требуется несколько минут и до 3 МБ трафика.\n\n"+
+            "Проверяются API и Gateway Discord, скорость загрузки превью YouTube и время ответа Googlevideo. Скорость воспроизведения видео может отличаться.\n\n"+
+            "После двух удачных проверок выбранные режимы сохранятся для оператора или текущего подключения Wi-Fi. Включится «Предпочитать TCP» для всех отмеченных приложений. DNS не меняется.")
+            .setPositiveButton("Начать",(d,i)->{if(!pending)AutoTune.start(this);refresh();})
+            .setNegativeButton("Отмена",null).show();
+    }
+    void showResults(){
+        if(link==null)return;
+        SharedPreferences store=link.store(this);
+        String report=store.getString("report","");
+        AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle("Последняя проверка")
+            .setMessage(store.getString("summary","")+"\n"+report+
+                "\n\nДва замера через новые соединения. Для сравнения берётся худший. Скорость включает подключение и загрузку 96 КиБ превью. Googlevideo проверяется по времени ответа.")
+            .setPositiveButton("Закрыть",null);
+        if(Tunnel.state==0 && !pending)dialog.setNeutralButton("Сбросить подбор",(d,i)->{
+            store.edit().clear().apply();AutoTune.notice="";refresh();
+        });
+        dialog.show();
+    }
+    final Runnable tick=new Runnable(){public void run(){
+        AutoTune run=AutoTune.active;
+        if(last!=Tunnel.state || wasTesting!=(run!=null) || tuneRevision!=AutoTune.revision)refresh();
+        else if(run!=null){
+            if(!lastProgress.equals(run.progress)){lastProgress=run.progress;testing.setText(lastProgress);}
+        }else if(last==2)stats();
+        else if(last==0 && SystemClock.elapsedRealtime()>=nextLinkCheck){
+            nextLinkCheck=SystemClock.elapsedRealtime()+2500;
+            Settings.Link now=Settings.link(Main.this);
+            if(link==null ? now!=null : !link.same(now)){AutoTune.notice="";refresh();}
+        }
+        ui.postDelayed(this,450);
+    }};
     @Override protected void onResume(){super.onResume();loadApps();refresh();ui.post(tick);}
     @Override protected void onPause(){ui.removeCallbacks(tick);super.onPause();}
     void toggle(){
         try{
             if(Tunnel.state==2){startService(new Intent(this,Tunnel.class).setAction(Tunnel.STOP));return;}
-            if(Tunnel.state!=0||selected==0||pending)return;
+            if(Tunnel.state!=0||selected==0||pending||AutoTune.active!=null)return;
             Tunnel.error="";
             Intent i=VpnService.prepare(this);
             if(i==null)launch();else startActivityForResult(i,42);
         }catch(Exception e){Tunnel.error="Android не разрешил запуск. Проверьте настройки VPN.";refresh();}
     }
     void launch(){
+        if(AutoTune.active!=null)return;
         pending=true;refresh();
         try{startForegroundService(new Intent(this,Tunnel.class));}
         catch(Exception e){Tunnel.error="Не удалось запустить VPN. Проверьте системные ограничения.";}
@@ -222,7 +304,7 @@ public final class Main extends Activity {
         "2. Если у Discord растёт только ClientHello, проверьте «Discord · ALT», затем «Discord · ALT2». Включите «Предпочитать TCP». Для медленного видео попробуйте «Видео · Disorder» и «Видео · ALT2» по очереди.\n\n"+
         "3. Для отдельной проверки QUIC выберите только YouTube, выключите «Предпочитать TCP» и включите «UDP Flowseal». При ухудшении связи отключите эксперимент. Для звонков Discord этот режим также обрабатывает начало голосовых UDP-соединений.\n\n"+
         "4. После каждой смены режима полностью закройте и заново откройте проверяемое приложение. Для сравнения можно проверить Wi-Fi и мобильную сеть отдельно.\n\n"+
-        "ClientHello показывает, сколько первых TLS-сообщений прокси отправил частями. ServerHello показывает, сколько из них получили начало ответа TLS. Это общие счётчики за сеанс. Для проверки одного сервиса выберите только его. Ответ ещё не означает, что загрузка завершится.\n\n"+
+        "ClientHello показывает, сколько первых TLS-сообщений прокси отправил частями. ServerHello показывает, сколько из них получили начало ответа TLS. При повторном использовании соединения оба счётчика могут не расти. Скорость относится ко всем выбранным приложениям. Ответ ещё не означает, что загрузка завершится.\n\n"+
         "Голос, видеозвонки и соединения напрямую по IP могут оставаться недоступны. Внешний IP не меняется. Приложение не расшифровывает HTTPS. Автообновления нет.").setPositiveButton("Понятно",null).show();
     }
 }
