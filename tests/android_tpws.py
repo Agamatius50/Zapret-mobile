@@ -51,7 +51,7 @@ def check_stream(client,server,host,cut):
     print(f"{host}: {len(data)} bytes, first write={cut or len(data)}, TLS records={1+split}",flush=True)
     return split
 
-def stream_tests(connect,key,events,tls):
+def stream_tests(connect,key,events,tls,video,discord):
     # 10.0.2.2 maps to the CI runner's loopback. Keep the port and profile
     # selection unchanged and avoid sending any traffic to the named sites.
     failures=[]
@@ -60,8 +60,14 @@ def stream_tests(connect,key,events,tls):
         test.bind(("127.0.0.1",8443))
         test.listen(1)
         test.settimeout(8)
-        for host in ("www.youtube.com","gateway.discord.gg","example.org",None):
-            for cut in ((0,1,1360) if host else (0,)):
+        if video:
+            rules={"r3.googlevideo.com":(1,{1:3,2:5,3:2}[video]),
+                   "cdn.discord.media":(2,4 if discord==3 else 2),
+                   "gateway.discord.gg":(3,4 if discord==3 else 2)}
+        else:
+            rules={"www.youtube.com":(3,3),"gateway.discord.gg":(1,4)}
+        for host in (*rules,"example.org",None):
+            for cut in ((1360,) if video and host else (0,1,1360) if host else (0,)):
                 with connect() as client:
                     client.sendall(bytes([5,1,2]))
                     assert recv(client,2)==bytes([5,2])
@@ -83,7 +89,7 @@ def stream_tests(connect,key,events,tls):
                         if split!=(tls and host!="example.org"):
                             failures.append((host,cut))
                         if host!="example.org":
-                            profile,writes=(3,3) if host=="www.youtube.com" else (1,4)
+                            profile,writes=rules[host]
                             event=events.get(timeout=3)
                             assert event==f"ZM_SPLIT {profile} {writes} {1+tls}",event
                             assert events.get(timeout=3)=="ZM_SERVER_HELLO"
@@ -106,14 +112,18 @@ def echo():
 adb('push','build/lib/x86_64/libtpws.so','/data/local/tmp/testtpws')
 adb('push','assets/.','/data/local/tmp/')
 sp.run(['javac','-d','build','src/local/zm/plus/Profiles.java','tests/PrintArgs.java'],check=True)
-for i,discord in [(0,0),(1,1),(2,2),(1,0),(0,1)]:
+for i,discord,video in [(0,0,0),(1,1,0),(2,2,0),(1,0,0),(0,1,0),(0,3,1),(0,3,2),(0,4,3)]:
     probe=i!=discord
     if probe:
         if "--auth-only" in sys.argv: break
         # Only the emulator scratch copy is changed. The APK correctly excludes
         # private addresses, including the host alias 10.0.2.2.
         adb("shell","sed -i '/^10[.]0[.]0[.]0\\/8/d' /data/local/tmp/ipset-exclude.txt")
-    args=' '.join(sp.check_output(['java','-cp','build','local.zm.plus.PrintArgs',str(i),str(discord)],text=True).splitlines()[1:])
+    args=' '.join(sp.check_output(['java','-cp','build','local.zm.plus.PrintArgs',str(i),str(discord),str(video)],text=True).splitlines()[1:])
+    if video:
+        # The local listener uses an unprivileged port. The production 443
+        # filter and negative 8443 case are exercised in profiles.py.
+        args=args.replace('--filter-tcp=443 ','--filter-tcp=8443 ',1)
     strategy=str(i)
     key=secrets.token_hex(16).encode()
     p=sp.Popen(['adb','shell','-T','cd /data/local/tmp; chmod 755 testtpws; timeout 40 ./testtpws '+args],stdin=sp.PIPE,stdout=sp.PIPE)
@@ -126,10 +136,10 @@ for i,discord in [(0,0),(1,1),(2,2),(1,0),(0,1)]:
     def conn():return socket.create_connection(('127.0.0.1',fwd),timeout=12)
     try:
         if probe:
-            print(f"Testing general={i}, Discord={discord}",flush=True)
+            print(f"Testing general={i}, Discord={discord}, video={video}",flush=True)
             events=queue.Queue()
             threading.Thread(target=collect_events,args=(p.stdout,events),daemon=True).start()
-            stream_tests(conn,key,events,tls=i==1)
+            stream_tests(conn,key,events,i==1,video,discord)
             continue
         with conn() as c:
             c.sendall(bytes([5,1,0]))
@@ -151,10 +161,14 @@ for i,discord in [(0,0),(1,1),(2,2),(1,0),(0,1)]:
             c.sendall(bytes([5,1,0,1,10,0,2,2])+struct.pack("!H",listener.getsockname()[1]))
             response=recv(c,10)
             assert response[:2]==bytes([5,0]),response
-            body=os.urandom(65536)
-            c.sendall(body)
-            assert recv(c,len(body))==body
-        print(strategy,"anonymous access rejected, wrong key rejected, 64 KiB OK",flush=True)
+            body=os.urandom(2*1024*1024)
+            sender=threading.Thread(target=c.sendall,args=(body,),daemon=True)
+            sender.start()
+            with c.makefile('rb') as data:
+                assert data.read(len(body))==body
+            sender.join(3)
+            assert not sender.is_alive()
+        print(strategy,"anonymous access rejected, wrong key rejected, 2 MiB OK",flush=True)
     finally:
         adb("forward","--remove","tcp:"+str(fwd))
         p.terminate()

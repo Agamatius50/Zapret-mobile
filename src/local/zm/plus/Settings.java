@@ -28,11 +28,20 @@ final class Settings {
     };
     static final int DEFAULT_MODE=1;
     static final boolean DEFAULT_TCP=false;
-    static final String[] DISCORD={"Отдельный TLS", "Разделение TCP", "Как у остальных"};
+    static final String[] VIDEO={"Как у остальных","Видео · Disorder","Видео · Disorder 2","Видео · ALT2"};
+    static final String[] VIDEO_HELP={
+        "Видеопотоки YouTube используют общий режим.",
+        "Две точки разделения из режима WS Disorder для googlevideo.com. Возможна дополнительная задержка.",
+        "Четыре точки разделения для googlevideo.com. Попробуйте, если первый режим не помог.",
+        "Разделение после второго байта без изменения порядка. Для сравнения скорости."
+    };
+    static final String[] DISCORD={"Отдельный TLS", "Разделение TCP", "Как у остальных","Discord · ALT","Discord · ALT2"};
     static final String[] DISCORD_HELP={
         "Для подключения и загрузки каналов Discord. У YouTube останется общий режим.",
         "Пробуйте, если Discord зависает при подключении. Правила для других сервисов не меняются.",
-        "Для Discord применяется общий режим подключения."
+        "Для Discord применяется общий режим подключения.",
+        "Точки разделения ALT с имитацией изменения порядка TCP. Отдельное правило для discord.media.",
+        "Разделение после второго байта. Отдельное правило для discord.media."
     };
     static final String[] MODES={"Основной","Разделение TLS","Совместимость"};
     static final String[] HELP={"Разделяет первое сообщение по имени сайта.","Делит приветствие TLS на две записи. Попробуйте, если видео не запускается.","Делит сообщение после первого байта. Попробуйте, если другие режимы мешают загрузке."};
@@ -49,4 +58,8 @@ final class Settings {
         catch(PackageManager.NameNotFoundException e){return false;}
     }
     static boolean enabled(Context c,int i){return prefs(c).getBoolean(APPS[i][0],i<2)&&installed(c,i);}
+    static boolean supportsUdpProfile(String pkg){
+        return "com.discord".equals(pkg) || "com.google.android.youtube".equals(pkg)
+            || "com.google.android.apps.youtube.music".equals(pkg);
+    }
 }

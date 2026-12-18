@@ -29,6 +29,9 @@
 #include "hev-socks5-tunnel.h"
 
 #include "hev-socks5-session-udp.h"
+#if defined(ANDROID) || defined(ZM_TEST_UDP)
+#include "hev-udp-profile.h"
+#endif
 
 typedef struct _HevSocks5UDPFrame HevSocks5UDPFrame;
 
@@ -83,6 +86,16 @@ hev_socks5_session_udp_fwd_f (HevSocks5SessionUDP *self)
     HevListNode *node = hev_list_first (&self->frame_list);
     HevSocks5UDPFrame *frame = container_of (node, HevSocks5UDPFrame, node);
     struct pbuf *p = frame->data;
+#if defined(ANDROID) || defined(ZM_TEST_UDP)
+    if (!self->first_sent) {
+        self->first_sent = 1;
+        HevConfigServer *srv = hev_config_get_socks5_server ();
+        int profiles = srv->udp_profiles & (srv->prefer_tcp ? 2 : 3);
+        if (profiles)
+            udp_profile_first (self->base.fd, profiles, self->pcb->local_port,
+                               p->payload, p->len);
+    }
+#endif
     int n = send (self->base.fd, p->payload, p->len, MSG_DONTWAIT);
     if (n < 0 && errno == EAGAIN) return 0;
     hev_list_del (&self->frame_list, node);

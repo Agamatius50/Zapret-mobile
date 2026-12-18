@@ -32,6 +32,7 @@ SRCDIR := $(LOCAL_PATH)/src
 include $(LOCAL_PATH)/build.mk
 HEV_SOCKS5_TUNNEL_SRC := $(patsubst $(SRCDIR)/%,src/%,$(SRCFILES))
 HEV_SOCKS5_TUNNEL_INCLUDES := \
+    $(NDK_OUT)/.. \
     $(LOCAL_PATH)/src \
     $(LOCAL_PATH)/src/misc \
     $(LOCAL_PATH)/src/core/include \

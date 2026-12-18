@@ -5,7 +5,7 @@ from pathlib import Path
 with tempfile.TemporaryDirectory() as tmp:
     key=str(Path(tmp)/'test.key')
     cert=str(Path(tmp)/'test.crt')
-    hosts=['gateway.discord.gg','discord.com','i.instagram.com','g.whatsapp.net','www.youtube.com','example.org']
+    hosts=['gateway.discord.gg','discord.com','i.instagram.com','g.whatsapp.net','www.youtube.com','example.org','r3.googlevideo.com','cdn.discord.media']
     sp.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1',
             '-subj','/CN=Local test only','-addext','subjectAltName='+','.join('DNS:'+host for host in hosts),
             '-keyout',key,'-out',cert],check=True,stderr=sp.PIPE)
@@ -23,7 +23,7 @@ with tempfile.TemporaryDirectory() as tmp:
         b=server.wrap_bio(si,so,server_side=True)
         assert not handshake(a)
         h=co.read()
-        pkt=sp.check_output(cmd,input=h,cwd='assets',env={**os.environ,'TEST_PORT':'443','CHECK_HEX':'1'}).splitlines()[-1]
+        pkt=sp.check_output(cmd,input=h,cwd='assets',env={**os.environ,'TEST_PORT':'8443' if host.endswith('.media') else '443','CHECK_HEX':'1'}).splitlines()[-1]
         si.write(bytes.fromhex(pkt.decode()))
         for _ in range(8):
             sb=handshake(b)
@@ -39,8 +39,9 @@ with tempfile.TemporaryDirectory() as tmp:
             assert recv.read(len(data))==data
     count=0
     for mode in range(3):
-        for discord in range(3):
-            argv=sp.check_output(['java','-cp','build/profiles','local.zm.plus.PrintArgs',str(mode),str(discord)],text=True).splitlines()
+        for discord in range(5):
+            video=mode+1 if discord>=3 else 0
+            argv=sp.check_output(['java','-cp','build/profiles','local.zm.plus.PrintArgs',str(mode),str(discord),str(video)],text=True).splitlines()
             cmd=[str(Path('build/check_profiles').resolve())]+argv[1:]
             for version in [ssl.TLSVersion.TLSv1_2,ssl.TLSVersion.TLSv1_3]:
                 client.maximum_version=version

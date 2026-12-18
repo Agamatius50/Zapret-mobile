@@ -1,4 +1,5 @@
 zapret tpws 5fa754d03113d290e6ce30dc9d0d08aa9d481612
+Flowseal/zapret-discord-youtube 2.0.0 bin/ACTIVE_DISCORD_UDP.bin and bin/quic_initial_www_google_com.bin (SHA-256 in scripts/udp_data.py)
 hev-socks5-tunnel 74a76b9eca60f34b72f333f8664d353a0c9adf20
  d9c3901151692cd890f4a441f84d7c9cdb84540a src/core (heads/main)
  9d9ecaeda89b063111def23cce37c4737a5c177d third-part/hev-task-system (5.13.0)

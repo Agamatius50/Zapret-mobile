@@ -58,6 +58,7 @@ public final class Tunnel extends VpnService {
             SharedPreferences p=Settings.prefs(this);
             int mode=Settings.choice(p,"mode",Settings.MODES,Settings.DEFAULT_MODE);
             int discord=Settings.choice(p,"discord",Settings.DISCORD,0);
+            int video=Settings.choice(p,"video",Settings.VIDEO,0);
             File dir=getFilesDir();
             for(String name:Settings.LISTS){
                 try(InputStream in=getAssets().open(name); FileOutputStream out=openFileOutput(name,MODE_PRIVATE)){
@@ -67,21 +68,26 @@ public final class Tunnel extends VpnService {
             }
             Builder b=new Builder().setSession("Zapret Mobile+").setMtu(1500)
                 .addAddress("10.77.0.1",32).addAddress("fd61:67:7a::1",128)
-                .addRoute("0.0.0.0",0).addRoute("::",0).setMetered(true)
+                .addRoute("0.0.0.0",0).addRoute("::",0).setMetered(false)
                 .setConfigureIntent(PendingIntent.getActivity(this,0,new Intent(this,Main.class),PendingIntent.FLAG_IMMUTABLE));
             // Optional third-party DNS is off until the user explicitly enables it.
             if (p.getBoolean("public_dns",false)) {
                 b.addDnsServer("8.8.8.8").addDnsServer("8.8.4.4");
             }
             int count=0;
+            boolean scoped=true,hasDiscord=false;
             for(int i=0;i<Settings.APPS.length;i++) if(Settings.enabled(this,i)){
-                b.addAllowedApplication(Settings.APPS[i][0]); count++;
+                String pkg=Settings.APPS[i][0];
+                scoped &= Settings.supportsUdpProfile(pkg);
+                hasDiscord |= "com.discord".equals(pkg);
+                b.addAllowedApplication(pkg); count++;
             }
+            int udpProfiles=scoped && p.getBoolean("udp_profiles",false) ? (hasDiscord ? 3 : 1) : 0;
             if(count==0){issue="Выберите хотя бы одно установленное приложение.";throw new IOException();}
             issue="Не удалось запустить tpws. Проверьте установку APK.";
             String path=getApplicationInfo().nativeLibraryDir+"/libtpws.so";
             String key=UUID.randomUUID().toString().replace("-","");
-            proxy=new ProcessBuilder(Profiles.command(path,mode,discord)).directory(dir).redirectErrorStream(true).start();
+            proxy=new ProcessBuilder(Profiles.command(path,mode,discord,video)).directory(dir).redirectErrorStream(true).start();
             final java.lang.Process child=proxy;
             ArrayBlockingQueue<Integer> ready=new ArrayBlockingQueue<>(1);
             Thread drain=new Thread(()->{
@@ -101,6 +107,7 @@ public final class Tunnel extends VpnService {
             issue="Не удалось создать туннель. Проверьте разрешение VPN и настройки других VPN.";
             String conf="tunnel:\n  mtu: 1500\nsocks5:\n  address: 127.0.0.1\n  port: "+port+
                 "\n  username: z\n  password: '"+key+"'\n  udp: udp\n  prefer-tcp: "+(p.getBoolean("tcp",Settings.DEFAULT_TCP)?1:0)+
+                "\n  udp-profiles: "+udpProfiles+
                 "\nmisc:\n  max-session-count: 380\n  log-level: error\n  log-file: null\n  task-stack-size: 86016\n  tcp-read-write-timeout: 600000\n";
             if(ending || prepare(this)!=null)throw new IOException();
             tun=b.establish();

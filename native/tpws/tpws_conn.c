@@ -293,16 +293,18 @@ static bool conn_shutdown(tproxy_conn_t *conn)
 	return true;
 }
 
-static ssize_t send_or_buffer(send_buffer_t *sb, int fd, const void *buf, size_t len, int flags, int ttl)
+static ssize_t send_or_buffer(send_buffer_t *sb, int fd, const void *buf, size_t len, bool return_leg)
 {
 	ssize_t wr=0;
 	if (len)
 	{
-		wr = send_with_ttl(fd, buf, len, flags, ttl);
+		// The return leg never uses disorder or split flags. Avoid changing
+		// TTL, hop limit and TCP_CORK for every block of a download.
+		wr = return_leg ? send(fd, buf, len, 0) : send_with_ttl(fd, buf, len, 0, 0);
 		if (wr<0 && errno==EAGAIN) wr=0;
 		if (wr>=0 && wr<len)
 		{
-			if (!send_buffer_create(sb, buf+wr, len-wr, 0, flags, ttl))
+			if (!send_buffer_create(sb, buf+wr, len-wr, 0, 0, 0))
 				wr=-1;
 		}
 	}
@@ -642,6 +644,9 @@ static tproxy_conn_t* add_tcp_connection(int efd, struct tailhead *conn_list,int
 
 	// socket buffers inherited from listen_fd
 	dbgprint_socket_buffers(local_fd);
+	int nodelay = 1;
+	if (!params.skip_nodelay)
+		setsockopt(local_fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
 
 	if(!set_keepalive(local_fd))
 	{
@@ -1357,7 +1362,7 @@ static bool handle_epoll(tproxy_conn_t *conn, struct tailhead *conn_list, uint32
 						{
 							from+=wr;
 							VPRINT("Cannot send part %d immediately. only %zd bytes were sent (%zd left in segment). cancelling split.\n", i+1, wr, bs-from);
-							wr = send_or_buffer(conn->partner->wr_buf, conn->partner->fd, buf+from, bs-from, 0, 0);
+							wr = send_or_buffer(conn->partner->wr_buf, conn->partner->fd, buf+from, bs-from, false);
 							if (wr>0) conn->partner->twr += wr;
 							break;
 						}
@@ -1373,7 +1378,7 @@ static bool handle_epoll(tproxy_conn_t *conn, struct tailhead *conn_list, uint32
 				}
 				else
 				{
-					wr = send_or_buffer(conn->partner->wr_buf, conn->partner->fd, buf, bs, 0, 0);
+					wr = send_or_buffer(conn->partner->wr_buf, conn->partner->fd, buf, bs, conn->remote);
 					DBGPRINT("send_or_buffer(3) fd=%d wr=%zd err=%d\n",conn->partner->fd,wr,errno);
 					if (wr>0) conn->partner->twr += wr;
 				}

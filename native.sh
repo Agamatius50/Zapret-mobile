@@ -4,6 +4,7 @@ cd "$(dirname "$0")"
 NDK=${NDK:-$ANDROID_HOME/ndk/28.2.13676358}
 out="$PWD/build"
 mkdir -p "$out"
+python3 scripts/udp_data.py "$out/udp-data.h"
 rm -rf "$out/lib"
 abis=${ABIS:-"arm64-v8a armeabi-v7a x86_64"}
 "$NDK/ndk-build" -C native/hev -j5 NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=Android.mk NDK_APPLICATION_MK=Application.mk APP_ABI="$abis" APP_MODULES=hev-socks5-tunnel NDK_OUT="$out/obj" NDK_LIBS_OUT="$out/lib" REV_ID=74a76b9

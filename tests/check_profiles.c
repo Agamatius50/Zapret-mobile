@@ -14,6 +14,11 @@ int main(int argc,char **argv){
     apply_desync_profile(&tr,(struct sockaddr*)&dst);
     tamper_out(&tr,(struct sockaddr*)&dst,segment,sizeof(segment),&n,offsets,&count,&flags);
     printf("RESULT %d %zu %d\n",count,n,tr.dp ? tr.dp->n : 0);
+    if(getenv("CHECK_FLAGS")){
+        printf("FLAGS %u",flags);
+        for(int i=0;i<count;i++)printf(" %zu",offsets[i]);
+        puts("");
+    }
     if(getenv("CHECK_HEX")){for(size_t i=0;i<n;i++)printf("%02x",segment[i]);puts("");}
     return 0;
 }

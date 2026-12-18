@@ -269,6 +269,8 @@ hev_config_parse_socks5 (yaml_document_t *doc, yaml_node_t *base)
             udpm = value;
         else if (0 == strcmp (key, "prefer-tcp"))
             srv.prefer_tcp = atoi (value);
+        else if (0 == strcmp (key, "udp-profiles"))
+            srv.udp_profiles = atoi (value) & 3;
         else if (0 == strcmp (key, "udp-address"))
             udpa = value;
         else if (0 == strcmp (key, "pipeline"))

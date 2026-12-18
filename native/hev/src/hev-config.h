@@ -19,6 +19,7 @@ struct _HevConfigServer
     unsigned int mark;
     short udp_in_udp;
     int prefer_tcp;
+    int udp_profiles;
     unsigned short port;
     unsigned char pipeline;
     unsigned char fastopen;

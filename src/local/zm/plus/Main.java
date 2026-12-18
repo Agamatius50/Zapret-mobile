@@ -14,8 +14,9 @@ public final class Main extends Activity {
     static final int INK=0xff162647, MUTED=0xff526482, BLUE=0xff3255d9, MINT=0xff9af1d1, WHITE=0xffffffff;
     SharedPreferences p;
     LinearLayout root,card,apps;
-    TextView title,details,action,mode,summary,help,discord,discordHelp,more;
-    Switch tcp,dns;
+    TextView title,details,action,mode,summary,help,discord,discordHelp,video,videoHelp,more;
+    Switch tcp,dns,udpProfiles;
+    TextView udpHelp;
     boolean expanded;
     Handler ui=new Handler(Looper.getMainLooper());
     int last=-1,selected;
@@ -75,12 +76,20 @@ public final class Main extends Activity {
         mode=picker("Общий режим","mode",Settings.MODES,Settings.DEFAULT_MODE);
         add(opts,mode,0);help=text("",14,MUTED,false);add(opts,help,0);
         divider(opts);
+        add(opts,text("Видео YouTube",14,MUTED,true),16);
+        video=picker("Видео YouTube","video",Settings.VIDEO,0);
+        add(opts,video,0);videoHelp=text("",14,MUTED,false);add(opts,videoHelp,0);
+        divider(opts);
         add(opts,text("Discord",14,MUTED,true),16);
         discord=picker("Режим для Discord","discord",Settings.DISCORD,0);
         add(opts,discord,0);discordHelp=text("",14,MUTED,false);add(opts,discordHelp,0);renderMode();
         divider(opts);
         tcp=option("Предпочитать TCP","tcp",Settings.DEFAULT_TCP);add(opts,tcp,3);
         add(opts,text("Отключает UDP на порту 443 у всех выбранных приложений. Если пропала связь, выключите эту опцию.",13,MUTED,false),0);
+        divider(opts);
+        udpProfiles=option("UDP Flowseal · эксперимент","udp_profiles",false);
+        add(opts,udpProfiles,3);
+        udpHelp=text("",13,MUTED,false);add(opts,udpHelp,0);
         divider(opts);
         dns=option("Google Public DNS","public_dns",false);add(opts,dns,3);
         add(opts,text("Если каналы не загружаются, попробуйте сменить DNS. Запросы имён сайтов от выбранных приложений могут поступать в Google без шифрования.",13,MUTED,false),0);
@@ -111,7 +120,7 @@ public final class Main extends Activity {
     Switch option(String label,String key,boolean initial){
         Switch sw=toggleView();sw.setText(label);sw.setTextSize(16);sw.setTextColor(INK);
         sw.setSwitchPadding(dp(8));sw.setChecked(p.getBoolean(key,initial));
-        sw.setOnCheckedChangeListener((v,c)->p.edit().putBoolean(key,c).apply());return sw;
+        sw.setOnCheckedChangeListener((v,c)->{p.edit().putBoolean(key,c).apply();refresh();});return sw;
     }
     void renderMode(){
         int i=Settings.choice(p,"mode",Settings.MODES,Settings.DEFAULT_MODE);
@@ -120,6 +129,9 @@ public final class Main extends Activity {
         int d=Settings.choice(p,"discord",Settings.DISCORD,0);
         discord.setText(Settings.DISCORD[d]+"  ▾");discordHelp.setText(Settings.DISCORD_HELP[d]);
         discord.setContentDescription("Discord. "+Settings.DISCORD[d]);
+        int v=Settings.choice(p,"video",Settings.VIDEO,0);
+        video.setText(Settings.VIDEO[v]+"  ▾");videoHelp.setText(Settings.VIDEO_HELP[v]);
+        video.setContentDescription("Видео YouTube. "+Settings.VIDEO[v]);
     }
     void loadApps(){
         apps.removeAllViews();
@@ -145,11 +157,24 @@ public final class Main extends Activity {
     }
     void refresh(){
         int s=Tunnel.state;last=s;
-        selected=0;for(int i=0;i<Settings.APPS.length;i++) if(Settings.enabled(this,i))selected++;
+        boolean scoped=true,hasDiscord=false;
+        selected=0;
+        for(int i=0;i<Settings.APPS.length;i++) if(Settings.enabled(this,i)){
+            selected++;
+            scoped &= Settings.supportsUdpProfile(Settings.APPS[i][0]);
+            hasDiscord |= "com.discord".equals(Settings.APPS[i][0]);
+        }
         summary.setText("Выбрано  "+selected);
         boolean editable=s==0&&!pending;
         tcp.setEnabled(editable);dns.setEnabled(editable);
-        for(TextView view:new TextView[]{mode,discord}){
+        udpProfiles.setEnabled(editable && scoped && selected>0);
+        String scope="Только для YouTube, YouTube Music и Discord. Снимите отметки с остальных приложений.";
+        String effect=tcp.isChecked() ? (hasDiscord ? "Только голос Discord. Для QUIC выключите «Предпочитать TCP»." :
+            "QUIC заблокирован. Выключите «Предпочитать TCP», чтобы включить обработку UDP.") :
+            "Для QUIC"+(hasDiscord ? " и голоса Discord." : ".");
+        udpHelp.setText(!scoped || selected==0 ? "Неактивно. "+scope :
+            effect+" Добавляет один пакет в начале подходящего UDP-соединения. Может ухудшить связь.");
+        for(TextView view:new TextView[]{mode,discord,video}){
             view.setEnabled(editable);view.setTextColor(editable?BLUE:INK);
         }
         for(int i=0;i<apps.getChildCount();i++){
@@ -194,8 +219,8 @@ public final class Main extends Activity {
     void guide(){
         new AlertDialog.Builder(this).setTitle("Проверка подключения").setMessage(
         "1. Отметьте нужные приложения. Нажмите «Включить» и подтвердите запрос Android. Одновременно в этом профиле работает один VPN.\n\n"+
-        "2. Начните с общего режима «Разделение TLS» и режима «Отдельный TLS» для Discord. Оставьте оба переключателя ниже выключенными. Откройте новое видео и проверьте каналы Discord.\n\n"+
-        "3. Если Discord не подключается, отключите VPN, включите Google Public DNS и подключитесь снова. Этот вариант меняет DNS для всех отмеченных приложений. Если не помогло, верните прежний DNS и в разделе Discord выберите «Разделение TCP».\n\n"+
+        "2. Если у Discord растёт только ClientHello, проверьте «Discord · ALT», затем «Discord · ALT2». Включите «Предпочитать TCP». Для медленного видео попробуйте «Видео · Disorder» и «Видео · ALT2» по очереди.\n\n"+
+        "3. Для отдельной проверки QUIC выберите только YouTube, выключите «Предпочитать TCP» и включите «UDP Flowseal». При ухудшении связи отключите эксперимент. Для звонков Discord этот режим также обрабатывает начало голосовых UDP-соединений.\n\n"+
         "4. После каждой смены режима полностью закройте и заново откройте проверяемое приложение. Для сравнения можно проверить Wi-Fi и мобильную сеть отдельно.\n\n"+
         "ClientHello показывает, сколько первых TLS-сообщений прокси отправил частями. ServerHello показывает, сколько из них получили начало ответа TLS. Это общие счётчики за сеанс. Для проверки одного сервиса выберите только его. Ответ ещё не означает, что загрузка завершится.\n\n"+
         "Голос, видеозвонки и соединения напрямую по IP могут оставаться недоступны. Внешний IP не меняется. Приложение не расшифровывает HTTPS. Автообновления нет.").setPositiveButton("Понятно",null).show();

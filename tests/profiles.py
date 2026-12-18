@@ -35,3 +35,34 @@ for mode,discord in itertools.product(range(3),repeat=2):
         check(args,mode,discord,*case)
     print('mode',mode,'Discord',discord,len(cases),'passed')
 print(len(cases)*9,'routing checks passed')
+
+# Exercise the exact split markers and order flags for video, chat and media.
+for video,discord in itertools.product((1,2,3),(3,4)):
+    argv=subprocess.check_output(['java','-cp','build/profiles','local.zm.plus.PrintArgs','1',str(discord),str(video)],text=True).splitlines()
+    args=[str(Path('build/check_profiles').resolve())]+argv[1:]
+    for host,port,rule in [('r3.googlevideo.com',443,1),('cdn.discord.media',8443,2),
+                           ('gateway.discord.gg',443,3),('discord.media',443,3),
+                           ('www.youtube.com',443,5),('r3.googlevideo.com',8443,5),
+                           ('discord.media.example.org',443,0),('notgooglevideo.com',443,0)]:
+        pkt=hello(host)
+        lines=subprocess.check_output(args,input=pkt,cwd='assets',
+            env={**os.environ,'TEST_PORT':str(port),'CHECK_FLAGS':'1'}).decode().splitlines()
+        _,count,length,profile=lines[-2].split()
+        flags,*offsets=map(int,lines[-1].split()[1:])
+        assert int(profile)==rule,(host,port,profile,rule)
+        sld=host.split('.')[-2]
+        start=pkt.index(host.encode())+host.rindex(sld)
+        mid=start+len(sld)//2
+        end=pkt.index(host.encode())+len(host)
+        if rule==1:
+            expected={1:[1,mid-1],2:[1,start+2,mid+2,end-3],3:[2]}[video]
+        elif rule in (2,3):
+            expected=[1,start+1,mid+1] if discord==3 else [2]
+        elif rule==5:
+            expected=[1,mid+5]
+        else:
+            expected=[]
+        assert offsets==expected,(host,port,video,discord,offsets,expected)
+        assert bool(flags&1)==((rule==1 and video!=3) or (rule==3 and discord==3))
+        assert int(length)==len(pkt)+(5 if rule==5 else 0)
+print('48 video, Discord, media and negative profile checks passed')
