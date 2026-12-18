@@ -1114,6 +1114,105 @@ static void report_segfail(void)
 #define RD_BLOCK_SIZE 65536
 #define MAX_WASTE (1024*1024)
 
+// TCP has no record boundaries. Keep an incomplete first ClientHello in the
+// socket queue until it can be parsed, without blocking the other connections.
+static int64_t next_hello_deadline;
+static int64_t monotonic_ms(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static void reset_lowat(tproxy_conn_t *conn)
+{
+	int one = 1;
+	setsockopt(conn->fd, SOL_SOCKET, SO_RCVLOWAT, &one, sizeof(one));
+}
+
+static bool wait_for_hello(tproxy_conn_t *conn, int available)
+{
+	uint8_t header[6];
+	if (conn->remote || conn->trd || !params.tamper || conn->hello_deadline_ms < 0)
+		return false;
+
+	struct desync_profile_list *profile;
+	LIST_FOREACH(profile, &params.desync_profiles, next)
+		if (profile->dp.split_count &&
+		    port_filters_in_range(&profile->dp.pf_tcp, saport((struct sockaddr *)&conn->dest)))
+			break;
+	if (!profile) return false;
+
+	int need = 0;
+	ssize_t n = recv(conn->fd, header, sizeof(header), MSG_PEEK | MSG_DONTWAIT);
+	if (n > 0 && header[0] == 0x16 && (n < 2 || header[1] == 3) &&
+	    (n < 3 || header[2] <= 3))
+	{
+		if (n < 6)
+			need = 6;
+		else if (IsTLSClientHello(header, sizeof(header), true))
+			need = (int)TLSRecordLen(header);
+	}
+	if (need > available && need <= 16384 + 5 &&
+	    setsockopt(conn->fd, SOL_SOCKET, SO_RCVLOWAT, &need, sizeof(need)) == 0)
+	{
+		if (!conn->hello_deadline_ms)
+			conn->hello_deadline_ms = monotonic_ms() + 500;
+		if (!next_hello_deadline || conn->hello_deadline_ms < next_hello_deadline)
+			next_hello_deadline = conn->hello_deadline_ms;
+		return true;
+	}
+	if (conn->hello_deadline_ms)
+		reset_lowat(conn);
+	conn->hello_deadline_ms = 0;
+	return false;
+}
+
+// Bound the delay for a non-TLS client that also starts with byte 0x16.
+static int hello_timeout(struct tailhead *connections)
+{
+	if (!next_hello_deadline) return -1;
+	int64_t now = monotonic_ms();
+	if (now >= next_hello_deadline)
+	{
+		tproxy_conn_t *c;
+		next_hello_deadline = 0;
+		TAILQ_FOREACH(c, connections, conn_ptrs)
+		{
+			if (c->hello_deadline_ms <= 0) continue;
+			if (c->hello_deadline_ms <= now)
+			{
+				c->hello_deadline_ms = -1;
+				reset_lowat(c);
+				// Recheck queued input even on kernels that do not wake on setsockopt.
+				c->bFlowInPrev = !c->bFlowIn;
+				epoll_update_flow(c);
+			}
+			else if (!next_hello_deadline || c->hello_deadline_ms < next_hello_deadline)
+				next_hello_deadline = c->hello_deadline_ms;
+		}
+	}
+	return next_hello_deadline ? (int)(next_hello_deadline - now) : -1;
+}
+
+// Report only fixed event names and counts to the app's private pipe.
+// A ServerHello is evidence of a reply, not of a completed TLS handshake.
+static void check_server_hello(tproxy_conn_t *conn, const uint8_t *buf, size_t len)
+{
+	if (!conn->expect_server_hello || conn->trd >= sizeof(conn->reply_header))
+		return;
+	uint8_t *h = conn->reply_header;
+	size_t remaining = sizeof(conn->reply_header) - conn->trd;
+	memcpy(h + conn->trd, buf, len < remaining ? len : remaining);
+	if (len < remaining) return;
+	conn->expect_server_hello = false;
+	if (h[0] == 0x16 && h[1] == 3 && h[2] <= 3 && TLSRecordLen(h) > 5 && h[5] == 2)
+	{
+		puts("ZM_SERVER_HELLO");
+		fflush(stdout);
+	}
+}
+
 static bool handle_epoll(tproxy_conn_t *conn, struct tailhead *conn_list, uint32_t evt)
 {
 	int numbytes;
@@ -1195,6 +1294,8 @@ static bool handle_epoll(tproxy_conn_t *conn, struct tailhead *conn_list, uint32
 			// incoming data from local leg
 			uint8_t buf[RD_BLOCK_SIZE + 6];
 
+			if (wait_for_hello(conn, numbytes))
+				return true;
 			rd = recv(conn->fd, buf, RD_BLOCK_SIZE, MSG_DONTWAIT);
 			DBGPRINT("recv fd=%d rd=%zd err=%d\n",conn->fd, rd,errno);
 			if (rd<0 && errno==EAGAIN) rd=0;
@@ -1206,6 +1307,9 @@ static bool handle_epoll(tproxy_conn_t *conn, struct tailhead *conn_list, uint32
 				uint8_t split_flags;
 
 				bs = rd;
+				if (conn->remote)
+					check_server_hello(conn, buf, bs);
+				bool first_hello = !conn->remote && !conn->trd && IsTLSClientHello(buf, bs, false);
 
 				// tamper needs to know stream position of the block start
 				tamper(conn, buf, sizeof(buf), &bs, multisplit_pos, &multisplit_count, &split_flags);
@@ -1258,6 +1362,13 @@ static bool handle_epoll(tproxy_conn_t *conn, struct tailhead *conn_list, uint32
 							break;
 						}
 						from = to;
+					}
+					if (first_hello && i > multisplit_count)
+					{
+						conn->partner->expect_server_hello = true;
+						printf("ZM_SPLIT %d %d %d\n", conn->track.dp->n, multisplit_count + 1,
+						       bs > (size_t)rd ? 2 : 1);
+						fflush(stdout);
 					}
 				}
 				else
@@ -1504,7 +1615,7 @@ int event_loop(const int *listen_fd, size_t listen_fd_ct)
 
 		DBGPRINT("epoll_wait\n");
 
-		if ((num_events = epoll_wait(efd, events, MAX_EPOLL_EVENTS, -1)) == -1)
+		if ((num_events = epoll_wait(efd, events, MAX_EPOLL_EVENTS, hello_timeout(&conn_list))) == -1)
 		{
 			if (errno == EINTR) continue; // system call was interrupted
 			DLOG_PERROR("epoll_wait");

@@ -76,6 +76,10 @@ struct tproxy_conn
 
 	// total read,write
 	uint64_t trd,twr, tnrd;
+	// First client TLS record: 0 = idle, positive = deadline, -1 = timed out.
+	int64_t hello_deadline_ms;
+	bool expect_server_hello;
+	uint8_t reply_header[6];
 	// number of epoll_wait events
 	unsigned int event_count;
 

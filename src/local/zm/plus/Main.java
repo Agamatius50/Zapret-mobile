@@ -165,7 +165,10 @@ public final class Main extends Activity {
         else if(s==2)stats();else details.setText("Настройки доступны после отключения.");
     }
     String size(long n){return android.text.format.Formatter.formatShortFileSize(this,n);}
-    void stats(){details.setText("↓  "+size(Tunnel.down)+"     ↑  "+size(Tunnel.up)+"\nДля смены режима отключите VPN.");}
+    void stats(){
+        details.setText("↓  "+size(Tunnel.down)+"     ↑  "+size(Tunnel.up)+
+            "\nРазделено ClientHello  "+Tunnel.splitHellos+"   ·   ServerHello  "+Tunnel.serverHellos);
+    }
     final Runnable tick=new Runnable(){public void run(){if(last!=Tunnel.state)refresh();else if(last==2)stats();ui.postDelayed(this,650);}};
     @Override protected void onResume(){super.onResume();loadApps();refresh();ui.post(tick);}
     @Override protected void onPause(){ui.removeCallbacks(tick);super.onPause();}
@@ -194,6 +197,7 @@ public final class Main extends Activity {
         "2. Начните с общего режима «Разделение TLS» и режима «Отдельный TLS» для Discord. Оставьте оба переключателя ниже выключенными. Откройте новое видео и проверьте каналы Discord.\n\n"+
         "3. Если Discord не подключается, отключите VPN, включите Google Public DNS и подключитесь снова. Этот вариант меняет DNS для всех отмеченных приложений. Если не помогло, верните прежний DNS и в разделе Discord выберите «Разделение TCP».\n\n"+
         "4. После каждой смены режима полностью закройте и заново откройте проверяемое приложение. Для сравнения можно проверить Wi-Fi и мобильную сеть отдельно.\n\n"+
-        "Счётчики показывают трафик. Голос, видеозвонки и соединения напрямую по IP могут оставаться недоступны. Внешний IP не меняется. Приложение не расшифровывает HTTPS. Автообновления нет.").setPositiveButton("Понятно",null).show();
+        "ClientHello показывает, сколько первых TLS-сообщений прокси отправил частями. ServerHello показывает, сколько из них получили начало ответа TLS. Это общие счётчики за сеанс. Для проверки одного сервиса выберите только его. Ответ ещё не означает, что загрузка завершится.\n\n"+
+        "Голос, видеозвонки и соединения напрямую по IP могут оставаться недоступны. Внешний IP не меняется. Приложение не расшифровывает HTTPS. Автообновления нет.").setPositiveButton("Понятно",null).show();
     }
 }

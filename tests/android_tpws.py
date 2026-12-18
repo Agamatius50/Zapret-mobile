@@ -1,6 +1,6 @@
 """Run from project directory with an Android x86_64 emulator via adb.
 Only a local echo server on the emulator host participates in this test."""
-import subprocess as sp,socket,threading,os,secrets,struct,time,sys,ssl
+import subprocess as sp,socket,threading,os,secrets,struct,time,sys,ssl,queue
 def adb(*args):return sp.check_output(['adb',*args],text=True).strip()
 def recv(s,n):
     out=b''
@@ -44,12 +44,14 @@ def check_stream(client,server,host,cut):
     if split:
         payload+=read_record(server)[5:]
     assert payload==data[5:], "ClientHello payload corrupted"
-    server.sendall(b"ok")
-    assert recv(client,2)==b"ok"
+    # Synthetic response prefix for testing the two counters, not a TLS session.
+    for piece in (b"\x16\x03",b"\x03\x00\x04\x02\x00\x00\x00"):
+        server.sendall(piece)
+        assert recv(client,len(piece))==piece
     print(f"{host}: {len(data)} bytes, first write={cut or len(data)}, TLS records={1+split}",flush=True)
     return split
 
-def stream_tests(connect,key):
+def stream_tests(connect,key,events,tls):
     # 10.0.2.2 maps to the CI runner's loopback. Keep the port and profile
     # selection unchanged and avoid sending any traffic to the named sites.
     failures=[]
@@ -58,8 +60,8 @@ def stream_tests(connect,key):
         test.bind(("127.0.0.1",8443))
         test.listen(1)
         test.settimeout(8)
-        for host in ("www.youtube.com","gateway.discord.gg","example.org"):
-            for cut in (0,1,1360):
+        for host in ("www.youtube.com","gateway.discord.gg","example.org",None):
+            for cut in ((0,1,1360) if host else (0,)):
                 with connect() as client:
                     client.sendall(bytes([5,1,2]))
                     assert recv(client,2)==bytes([5,2])
@@ -70,10 +72,29 @@ def stream_tests(connect,key):
                     assert reply[:2]==bytes([5,0]),reply
                     with test.accept()[0] as server:
                         server.settimeout(5)
+                        if host is None:
+                            # Ambiguous one-byte non-TLS message must not stall.
+                            client.sendall(b"\x16")
+                            assert recv(server,1)==b"\x16"
+                            server.sendall(b"ok")
+                            assert recv(client,2)==b"ok"
+                            continue
                         split=check_stream(client,server,host,cut)
-                        if split!=(host!="example.org"):
+                        if split!=(tls and host!="example.org"):
                             failures.append((host,cut))
+                        if host!="example.org":
+                            profile,writes=(3,3) if host=="www.youtube.com" else (1,4)
+                            event=events.get(timeout=3)
+                            assert event==f"ZM_SPLIT {profile} {writes} {1+tls}",event
+                            assert events.get(timeout=3)=="ZM_SERVER_HELLO"
+                            print(event,"ServerHello detected",flush=True)
     assert not failures,("Unexpected TLS record layout",failures)
+    assert events.empty(),"Unlisted traffic triggered a profile"
+
+def collect_events(stream,events):
+    for line in stream:
+        if line.startswith(b'ZM_'):
+            events.put(line.decode().strip())
 listener=socket.socket()
 listener.bind(('127.0.0.1',0));listener.listen(5);listener.settimeout(30)
 def echo():
@@ -85,8 +106,8 @@ def echo():
 adb('push','build/lib/x86_64/libtpws.so','/data/local/tmp/testtpws')
 adb('push','assets/.','/data/local/tmp/')
 sp.run(['javac','-d','build','src/local/zm/plus/Profiles.java','tests/PrintArgs.java'],check=True)
-for i,discord in [(0,0),(1,1),(2,2),(1,0)]:
-    probe=(i,discord)==(1,0)
+for i,discord in [(0,0),(1,1),(2,2),(1,0),(0,1)]:
+    probe=i!=discord
     if probe:
         if "--auth-only" in sys.argv: break
         # Only the emulator scratch copy is changed. The APK correctly excludes
@@ -105,7 +126,10 @@ for i,discord in [(0,0),(1,1),(2,2),(1,0)]:
     def conn():return socket.create_connection(('127.0.0.1',fwd),timeout=12)
     try:
         if probe:
-            stream_tests(conn,key)
+            print(f"Testing general={i}, Discord={discord}",flush=True)
+            events=queue.Queue()
+            threading.Thread(target=collect_events,args=(p.stdout,events),daemon=True).start()
+            stream_tests(conn,key,events,tls=i==1)
             continue
         with conn() as c:
             c.sendall(bytes([5,1,0]))

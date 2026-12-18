@@ -13,6 +13,7 @@ public final class Tunnel extends VpnService {
     static volatile int state; // 0 stopped, 1 starting, 2 active, 3 stopping
     static volatile String error="";
     static volatile long up,down;
+    static volatile int splitHellos,serverHellos;
     static final String STOP="local.zm.plus.STOP";
     private volatile boolean ending;
     private static final String CH="tunnel";
@@ -32,6 +33,7 @@ public final class Tunnel extends VpnService {
         if(intent==null || STOP.equals(intent.getAction())){finishTunnel();return START_NOT_STICKY;}
         if(worker!=null)return START_NOT_STICKY;
         ending=false;state=1;error="";up=down=0;
+        splitHellos=serverHellos=0;
         try{
             startForeground(21,notice("Запуск локального VPN…"));
             worker=new Thread(this::runTunnel,"local-tunnel");
@@ -85,8 +87,11 @@ public final class Tunnel extends VpnService {
             Thread drain=new Thread(()->{
                 try(BufferedReader r=new BufferedReader(new InputStreamReader(child.getInputStream()))){
                     String line;
-                    while((line=r.readLine())!=null)
+                    while((line=r.readLine())!=null){
                         if(line.startsWith("ZM_READY "))ready.offer(Integer.parseInt(line.substring(9)));
+                        else if(line.startsWith("ZM_SPLIT "))splitHellos++;
+                        else if(line.equals("ZM_SERVER_HELLO"))serverHellos++;
+                    }
                 }catch(Exception ignored){}finally{ready.offer(-1);}
             },"tpws-output");
             drain.setDaemon(true);drain.start();
